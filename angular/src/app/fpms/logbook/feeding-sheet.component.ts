@@ -1,0 +1,679 @@
+import { Component, OnInit } from '@angular/core';
+import { batchShort } from '@shared/fpms/labels';
+import { FpmsPage } from '@shared/fpms/fpms-page';
+import { FarmTime, newGuid } from '@shared/fpms/farm-time';
+import { FormDrafts, OpsMemory } from '@shared/fpms/drafts';
+import { FPMS_IMPORTS } from '../shared-imports';
+
+interface Line {
+    key: number;
+    lotId: string;
+    kg: number | null;
+}
+
+interface Entry {
+    open: boolean;
+    status: number;
+    lines: Line[];
+    notes: string;
+    fedAt: string;
+    clientRequestId: string;
+}
+
+const MINE = 'mine';
+@Component({
+    standalone: true,
+    imports: FPMS_IMPORTS,
+    template: `
+        <fpms-page-header [narrow]="true" title="Feeding" subtitle="Each feeding in the farm's schedule, for every stocked pond on one day.">
+            <a class="btn btn-default" [routerLink]="['/app/logbook/sheets']" [queryParams]="{ sheet: 'feeding' }">Print log sheet</a>
+        </fpms-page-header>
+        <section class="content px-2 pb-3">
+            <div class="container-fluid fpms-narrow">
+                <div class="fpms-filter-row">
+                    @if (!inWizard) {
+                        <label class="sl-field">
+                            <span>Pond</span>
+                            <select class="form-control form-control-sm" [(ngModel)]="batchFilter" (ngModelChange)="load()">
+                                <option [ngValue]="null">All stocked ponds</option>
+                                @if (mineCount() > 1) {
+                                    <option [ngValue]="MINE">Your ponds ({{ mineCount() }})</option>
+                                }
+                                @for (b of batches; track b.id) {
+                                    <option [ngValue]="b.id">{{ b.pondCode }} · {{ b.letter ? 'Batch ' + b.letter : b.batchCode }}{{ b.isMine ? ' (yours)' : '' }}</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                    <label class="sl-field">
+                        <span>Date</span>
+                        <input type="date" class="form-control form-control-sm" [(ngModel)]="feedDate" (ngModelChange)="load()" [max]="today" />
+                    </label>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" (click)="feedDate = today; load()" [disabled]="feedDate === today">Today</button>
+                </div>
+                @if (!batches.length && !loading) {
+                    <p class="text-muted">No pond is stocked. Stock a batch first (Production → Stock a batch).</p>
+                }
+
+                @if (restoredAt) {
+                    <div class="alert alert-info d-flex align-items-center" role="status">
+                        <i class="fas fa-history mr-2"></i>
+                        <span class="mr-auto">Your unsaved feeding entries from {{ restoredAt | farmDateTime }} were restored.</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" (click)="discardDraft()">Discard them</button>
+                    </div>
+                }
+
+                @if (keptCount) {
+                    <div class="alert alert-info d-flex align-items-center" role="status">
+                        <i class="fas fa-cloud-upload-alt mr-2" aria-hidden="true"></i>
+                        <span class="mr-auto">
+                            {{ keptCount }} feeding{{ keptCount === 1 ? ' is' : 's are' }} kept on this tablet: the farm server could not be reached.
+                            {{ keptCount === 1 ? 'It is' : 'They are' }} sent by {{ keptCount === 1 ? 'itself' : 'themselves' }} when the connection is back; until then the sheet does not show {{ keptCount === 1 ? 'it' : 'them' }}.
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" (click)="openOutbox()">See kept entries</button>
+                    </div>
+                }
+
+                @if (results.length) {
+                    <section class="card fpms-saved" [class.fpms-saved-warn]="hasWarnings" aria-labelledby="fs-saved-h">
+                        <div class="card-body">
+                            <h3 id="fs-saved-h" class="fpms-saved-h">
+                                <i class="fas fa-check-circle" aria-hidden="true"></i>
+                                Saved {{ results.length }} feeding{{ results.length === 1 ? '' : 's' }}
+                                <span class="fpms-saved-when">{{ feedDate | farmDate }} · {{ savedKg | num: 3 : true }} kg from stock</span>
+                            </h3>
+                            <dl class="fpms-facts mb-0">
+                                @for (r of results; track $index) {
+                                    <div>
+                                        <dt>{{ r.session.pondCode }} · {{ r.session.session | label: L.FeedingSessions }}{{ r.wasUpdate ? ' (corrected)' : '' }}</dt>
+                                        <dd>{{ describeSaved(r.session) }}</dd>
+                                    </div>
+                                }
+                            </dl>
+                            @if (hasWarnings) {
+                                <h4 class="fpms-section-h mt-3">Check this</h4>
+                                <ul class="fpms-notices fpms-saved-notices">
+                                    @for (r of results; track $index) {
+                                        @for (w of r.warnings; track $index) {
+                                            <li class="warn"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i><span>{{ r.session.pondCode }} {{ r.session.session | label: L.FeedingSessions }}: {{ w.message }}</span></li>
+                                        }
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    </section>
+                }
+
+                @if (!feedLots.length && !loading) {
+                    <div class="alert alert-info small">No feed lots in stock records. Ask a Farm Owner to record a feed receipt under Inventory.</div>
+                }
+
+                @if (loading) {
+                    <fpms-loading></fpms-loading>
+                } @else if (sheet) {
+                    @for (row of sheet.rows; track row.batchId) {
+                        <div class="card" [class.card-outline]="row.batchId === focusBatchId" [class.card-primary]="row.batchId === focusBatchId">
+                            <div class="card-header d-flex align-items-center">
+                                <h3 class="card-title mr-auto">
+                                    <a [routerLink]="['/app/production/batches', row.batchId]" [title]="row.batchCode"><span class="fpms-pond-tag">{{ row.pondCode }}</span> {{ batchShort(row.batchCode) }}</a>
+                                </h3>
+                                <span class="text-muted">{{ fedCount(row) }} of {{ slots(row).length }} entered · {{ fedKg(row) | num: 3 : true }} kg</span>
+                                @if (row.status !== 2) { <fpms-badge class="ml-2" [text]="row.status | label: L.BatchStatuses"></fpms-badge> }
+                            </div>
+                            <div class="card-body">
+                                <div class="fpms-slots">
+                                    @for (s of slots(row); track s) {
+                                        <div class="fpms-slots-cell">
+                                            @let existing = row.sessions[s - 1];
+                                            @let e = entry(row.batchId, s);
+                                            <div class="fpms-slot" [class.fpms-slot-justsaved]="!e.open && !!justSaved[row.batchId + '.' + s]" [class.fpms-slot-open]="e.open" [class.fpms-slot-now]="!existing && !e.open && currentSlot(row) === s" [class.fpms-slot-later]="!existing && !e.open && isLater(s)" [class.fpms-slot-fed]="existing && existing.status !== 2 && !e.open" [class.fpms-slot-skipped]="existing && existing.status === 2 && !e.open">
+                                                <div class="d-flex align-items-center mb-1">
+                                                    @if (!existing) {
+                                                        <div class="custom-control custom-checkbox mr-auto">
+                                                            <input type="checkbox" class="custom-control-input" [id]="'fed' + row.batchId + s" [(ngModel)]="e.open" (ngModelChange)="keepDraft()" [disabled]="!canCreate || !feedLots.length" />
+                                                            <label class="custom-control-label font-weight-bold" [for]="'fed' + row.batchId + s">Record {{ s | label: L.FeedingSessions }}</label>
+                                                        </div>
+                                                        @if (usualTime(s)) {
+                                                            <span class="fpms-slot-time" title="Usual time"><i class="far fa-clock" aria-hidden="true"></i><span class="sr-only">usually </span>{{ usualTime(s) }}</span>
+                                                        }
+                                                    } @else if (existing.status === 2) {
+                                                        <strong class="mr-auto">{{ s | label: L.FeedingSessions }}: <span class="text-muted">Not fed</span></strong>
+                                                    } @else {
+                                                        <strong class="mr-auto">{{ s | label: L.FeedingSessions }}: {{ existing.kg | num: 3 : true }} kg</strong>
+                                                    }
+                                                    @if (existing) {
+                                                        @if (existing.canEdit && !e.open) {
+                                                            <button type="button" class="btn btn-sm btn-outline-primary mr-1" (click)="startEdit(row.batchId, s, existing)">Correct</button>
+                                                        }
+                                                        @if (existing.canVoid && !e.open && voiding?.id !== existing.id) {
+                                                            <button type="button" class="btn btn-sm btn-outline-danger" (click)="voiding = { id: existing.id, reason: '' }">Void</button>
+                                                        }
+                                                    }
+                                                </div>
+
+                                                @if (!existing && !e.open && currentSlot(row) === s) {
+                                                    <div class="fpms-slot-tag">Current feeding</div>
+                                                }
+                                                @if (existing && !e.open && justSaved[row.batchId + '.' + s]; as w) {
+                                                    <div class="fpms-slot-saved" role="status"><i class="fas fa-check" aria-hidden="true"></i>Saved just now</div>
+                                                    @for (m of w.warnings; track $index) {
+                                                        <div class="fpms-slot-warn"><i class="fas fa-exclamation-triangle mr-1" aria-hidden="true"></i>{{ m }}</div>
+                                                    }
+                                                }
+                                                @if (existing && !e.open) {
+                                                    <div class="small">
+                                                        @for (l of existing.lines; track l.lotId) {
+                                                            <div>{{ l.label }}{{ existing.lines.length > 1 ? ': ' + (l.kg | num: 3 : true) + ' kg' : '' }}</div>
+                                                        }
+                                                        @if (existing.notes) { <div>{{ existing.notes }}</div> }
+                                                        <div class="text-muted">{{ existing.fedAtTime ? 'Fed ' + existing.fedAtTime + ' · ' : '' }}{{ existing.recordedBy }}, {{ existing.creationTime | farmDateTime }}</div>
+                                                    </div>
+                                                    @if (voiding?.id === existing.id) {
+                                                        <div class="mt-2">
+                                                            <label class="small mb-1" [for]="'vr' + existing.id">Reason for voiding <span class="text-danger">*</span></label>
+                                                            <input [id]="'vr' + existing.id" class="form-control form-control-sm mb-1" [(ngModel)]="voiding.reason" maxlength="500" placeholder="e.g. entered on the wrong pond" />
+                                                            <button type="button" class="btn btn-sm btn-danger mr-1" (click)="voidSession(existing)" [disabled]="busy() || !voiding.reason.trim()">Void feeding</button>
+                                                            <button type="button" class="btn btn-sm btn-default" (click)="voiding = null">Cancel</button>
+                                                            <small class="d-block text-muted mt-1">Its feed is returned to stock with reversing movements.</small>
+                                                        </div>
+                                                    }
+                                                }
+
+                                                @if (e.open) {
+                                                    <div class="btn-group btn-group-toggle mb-2" role="group" aria-label="Fed or not fed">
+                                                        <button type="button" class="btn" [class.btn-primary]="e.status === 1" [class.btn-outline-primary]="e.status !== 1" [attr.aria-pressed]="e.status === 1" (click)="setFed(e)">Fed</button>
+                                                        <button type="button" class="btn" [class.btn-secondary]="e.status === 2" [class.btn-outline-secondary]="e.status !== 2" [attr.aria-pressed]="e.status === 2" (click)="e.status = 2; keepDraft()">Not fed</button>
+                                                    </div>
+                                                    @if (e.status === 1 && previousFed(row, s); as prev) {
+                                                        <button type="button" class="btn btn-sm btn-outline-primary fpms-same-as mb-2" (click)="sameAs(e, prev)">
+                                                            <i class="fas fa-redo mr-1" aria-hidden="true"></i>Same as {{ prev.session | label: L.FeedingSessions }} · {{ kgOf(prev) | num: 1 }} kg
+                                                        </button>
+                                                    }
+                                                    @if (e.status === 2) {
+                                                        <small class="d-block text-muted mb-1">Saved as a deliberate skip (for example a molt, a treatment or bad weather). No stock is drawn.</small>
+                                                    }
+                                                    @for (l of (e.status === 1 ? e.lines : []); track l.key) {
+                                                        <div class="fpms-feed-line mb-1">
+                                                            <div class="lot">
+                                                                <select class="form-control form-control-sm" [(ngModel)]="l.lotId" (ngModelChange)="keepDraft()" aria-label="Feed lot">
+                                                                    @for (o of feedLots; track o.lotId) {
+                                                                        <option [value]="o.lotId">{{ o.label }}</option>
+                                                                    }
+                                                                </select>
+                                                            </div>
+                                                            <div class="kg">
+                                                                <div class="input-group input-group-sm">
+                                                                    <input type="number" min="0.001" max="1000" step="0.001" inputmode="decimal" class="form-control" [(ngModel)]="l.kg" (ngModelChange)="keepDraft()" aria-label="Kilograms fed" />
+                                                                    <div class="input-group-append"><span class="input-group-text">kg</span></div>
+                                                                </div>
+                                                            </div>
+                                                            <div class="rm">
+                                                                @if (e.lines.length > 1) {
+                                                                    <button type="button" class="btn btn-sm btn-link text-danger px-0" (click)="removeLine(e, l)" aria-label="Remove lot"><i class="fas fa-times"></i></button>
+                                                                }
+                                                            </div>
+                                                        </div>
+                                                        @if (short(l)) {
+                                                            <small class="d-block text-warning-dark mb-1"><i class="fas fa-exclamation-triangle mr-1"></i>More than this lot's stock on hand; it will save and the lot will be flagged.</small>
+                                                        }
+                                                    }
+                                                    @if (e.status === 1) {
+                                                        <button type="button" class="btn btn-sm btn-link px-0" (click)="addLine(e)"><i class="fas fa-plus mr-1"></i>Another lot</button>
+                                                    }
+                                                    @if (e.status === 1) {
+                                                        <div class="form-row align-items-center mt-1">
+                                                            <label class="col-auto mb-0" [for]="'fat' + row.batchId + s">Time fed <span class="font-weight-normal text-muted">(optional)</span></label>
+                                                            <div class="col-auto">
+                                                                <input type="time" class="form-control form-control-sm" [id]="'fat' + row.batchId + s" [(ngModel)]="e.fedAt" (ngModelChange)="keepDraft()" />
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                    @if (e.status === 2) {
+                                                        <div class="mt-1" role="group" aria-label="Common reasons">
+                                                            @for (r of notFedReasons; track r) {
+                                                                <button type="button" class="btn btn-xs btn-sm py-0 px-2 mr-1 mb-1" [class.btn-secondary]="e.notes === r" [class.btn-outline-secondary]="e.notes !== r" [attr.aria-pressed]="e.notes === r" (click)="e.notes = r; keepDraft()">{{ r }}</button>
+                                                            }
+                                                        </div>
+                                                    }
+                                                    <input class="form-control form-control-sm mt-1" [(ngModel)]="e.notes" (ngModelChange)="keepDraft()" maxlength="500" [placeholder]="e.status === 2 ? 'Reason (optional): pick one above or type your own' : 'Notes (optional)'" aria-label="Notes" />
+                                                    @if (existing) {
+                                                        <button type="button" class="btn btn-sm btn-link px-0" (click)="cancelEdit(row.batchId, s)">Cancel correction</button>
+                                                    }
+                                                    @if (e.status === 1 && total(e) > 1000) {
+                                                        <small class="d-block text-danger">More than 1,000 kg in one feeding is not allowed.</small>
+                                                    }
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    } @empty {
+                        <fpms-empty text="No pond is stocked on this date." icon="fas fa-utensils"></fpms-empty>
+                    }
+
+                    @if (canCreate && sheet.rows.length) {
+                        <div class="d-flex align-items-center mb-3 fpms-savebar" [class.fpms-savebar-sticky]="!inWizard">
+                            <button type="button" class="btn btn-primary btn-lg mr-3 text-nowrap" (click)="save()" [disabled]="busy() || !pending().length || !valid()">
+                                @if (busy()) { <i class="fas fa-spinner fa-spin mr-1"></i> }
+                                Save {{ pending().length || '' }} feeding{{ pending().length === 1 ? '' : 's' }}
+                            </button>
+                            <span class="small text-muted">Only ticked or corrected feedings are saved; fed ones draw stock from their lots.</span>
+                        </div>
+                    }
+                }
+            </div>
+        </section>
+    `,
+})
+export class FeedingSheetComponent extends FpmsPage implements OnInit {
+    protected override keepsDrafts = true;
+    readonly notFedReasons = ['Molting', 'Rain / weather', 'Low DO', 'Treatment', 'Tray not cleared', 'Power outage'];
+
+    previousFed(row: any, s: number): any {
+        for (let k = s - 2; k >= 0; k--) {
+            const x = row.sessions?.[k];
+            if (x && x.status !== 2 && x.lines?.length) {
+                return x;
+            }
+        }
+        return null;
+    }
+
+    kgOf(x: any): number {
+        return (x.lines ?? []).reduce((sum: number, l: any) => sum + (Number(l.kg) || 0), 0);
+    }
+
+    sameAs(e: Entry, prev: any): void {
+        e.status = 1;
+        e.lines = prev.lines.map((l: any) => this.newLine(l.lotId, l.kg));
+        for (const l of prev.lines) {
+            if (!this.feedLots.some((o) => o.lotId === l.lotId)) {
+                this.feedLots = [...this.feedLots, { lotId: l.lotId, label: l.label, unit: 'kg', quantityOnHand: 0 }];
+            }
+        }
+        this.keepDraft();
+    }
+
+    setFed(e: Entry): void {
+        e.status = 1;
+        if (this.notFedReasons.includes(e.notes)) {
+            e.notes = '';
+        }
+        this.keepDraft();
+    }
+    loading = true;
+    batches: any[] = [];
+    batchFilter: string | null = null;
+    readonly MINE = MINE;
+
+    mineCount(): number {
+        return this.batches.filter((b) => b.isMine).length;
+    }
+    feedDate = FarmTime.today();
+    focusBatchId: string | null = null;
+    readonly inWizard = !!this.embedded;
+    sheet: any = null;
+    feedLots: any[] = [];
+    entries: Record<string, Entry> = {};
+    results: any[] = [];
+    restoredAt: string | null = null;
+    voiding: { id: string; reason: string } | null = null;
+    private lineKey = 0;
+
+    get canCreate(): boolean {
+        return this.can('Farm.Logs.Create');
+    }
+
+    get hasWarnings(): boolean {
+        return this.results.some((r) => r.warnings?.length);
+    }
+
+    async ngOnInit(): Promise<void> {
+        FormDrafts.purgeExpired();
+        const [batches, lots] = await Promise.all([
+            this.api.get<any[]>('Batch', 'GetAll', { openOnly: true }),
+            this.api.get<any[]>('Inventory', 'GetLotOptions', { category: 1 }),
+        ]);
+        this.batches = batches.sort((x, y) => String(x.pondCode).localeCompare(String(y.pondCode), undefined, { numeric: true }));
+        this.feedLots = lots;
+        this.focusBatchId = this.query('batchId');
+        if (this.inWizard && this.focusBatchId) {
+            this.batchFilter = this.focusBatchId;
+        } else if (!this.focusBatchId) {
+            const mine = this.batches.filter((b) => b.isMine);
+            if (mine.length) {
+                this.batchFilter = mine.length === 1 ? mine[0].id : MINE;
+            }
+        }
+        const date = this.query('date');
+        if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= this.today) {
+            this.feedDate = date;
+        }
+        await this.load();
+    }
+
+    private get draftKey(): string {
+        return `feeding.${this.batchFilter ?? 'farm'}.${this.feedDate}`;
+    }
+
+    keptCount = 0;
+
+    openOutbox(): void {
+        this.outbox.panelOpen.set(true);
+    }
+
+    private pondOf(batchId: string): string {
+        return (this.sheet?.rows ?? []).find((r: any) => r.batchId === batchId)?.pondCode ?? '';
+    }
+
+    async load(): Promise<void> {
+        this.keptCount = 0;
+        this.results = [];
+        this.justSaved = {};
+        this.voiding = null;
+        this.restoredAt = null;
+        if (!this.feedDate) {
+            this.sheet = null;
+            this.loading = false;
+            return;
+        }
+        this.loading = true;
+        const one = this.batchFilter && this.batchFilter !== MINE ? this.batchFilter : null;
+        if (one) {
+            OpsMemory.set({ ...OpsMemory.get(), batchId: one });
+        }
+        const params: any = { feedDate: this.feedDate };
+        if (one) {
+            params.batchId = one;
+        }
+        const sheet = await this.run(() => this.api.get<any>('Feeding', 'GetSheet', params));
+        const mine = new Set(this.batches.filter((b) => b.isMine).map((b) => b.id));
+        this.sheet = sheet && this.batchFilter === MINE ? { ...sheet, rows: (sheet.rows ?? []).filter((r: any) => mine.has(r.batchId)) } : sheet;
+        this.entries = {};
+        for (const row of this.sheet?.rows ?? []) {
+            for (const s of this.slots(row)) {
+                this.entries[`${row.batchId}.${s}`] = this.closedEntry();
+            }
+        }
+        const draft = FormDrafts.load<Record<string, Entry>>(this.draftKey);
+        let restored = 0;
+        for (const [k, e] of Object.entries(draft?.data ?? {})) {
+            if (e.open && this.entries[k]) {
+                this.entries[k] = { ...e, status: e.status ?? 1, fedAt: e.fedAt ?? '', lines: e.lines.map((l) => ({ ...l, key: ++this.lineKey })) };
+                restored++;
+            }
+        }
+        this.restoredAt = restored ? new Date(draft!.savedAt).toISOString() : null;
+        this.loading = false;
+    }
+
+    fedCount(row: any): number {
+        return ((row.sessions as any[]) ?? []).filter((x) => !!x).length;
+    }
+
+    fedKg(row: any): number {
+        return ((row.sessions as any[]) ?? []).filter((x) => x && x.status !== 2).reduce((n, x) => n + (Number(x.kg) || 0), 0);
+    }
+
+    readonly batchShort = batchShort;
+
+    slots(row: any): number[] {
+        const count = Math.max(this.sheet?.feedingTimes?.length ?? 0, row.sessions?.length ?? 0);
+        return Array.from({ length: count }, (_, i) => i + 1);
+    }
+
+    private farmMinutesNow(): number {
+        const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: FarmTime.zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date()).split(':');
+        return Number(h) * 60 + Number(m);
+    }
+
+    private usualMinutes(s: number): number | null {
+        const t = /^(\d{1,2}):(\d{2})$/.exec(this.usualTime(s));
+        return t ? Number(t[1]) * 60 + Number(t[2]) : null;
+    }
+
+    currentSlot(row: any): number {
+        if (this.feedDate !== this.today) {
+            return 0;
+        }
+        const now = this.farmMinutesNow() + 30;
+        let current = 0;
+        for (const s of this.slots(row)) {
+            const at = this.usualMinutes(s);
+            if (!row.sessions?.[s - 1] && at !== null && at <= now) {
+                current = s;
+            }
+        }
+        return current;
+    }
+
+    isLater(s: number): boolean {
+        const at = this.usualMinutes(s);
+        return this.feedDate === this.today && at !== null && at > this.farmMinutesNow() + 30;
+    }
+
+    usualTime(s: number): string {
+        return this.sheet?.feedingTimes?.[s - 1] ?? '';
+    }
+
+    entry(batchId: string, s: number): Entry {
+        return this.entries[`${batchId}.${s}`];
+    }
+
+    private closedEntry(): Entry {
+        return { open: false, status: 1, lines: [this.newLine()], notes: '', fedAt: '', clientRequestId: newGuid() };
+    }
+
+    private newLine(lotId?: string, kg?: number | null): Line {
+        return { key: ++this.lineKey, lotId: lotId ?? this.feedLots[0]?.lotId ?? '', kg: kg ?? null };
+    }
+
+    addLine(e: Entry): void {
+        e.lines.push(this.newLine());
+        this.keepDraft();
+    }
+
+    removeLine(e: Entry, l: Line): void {
+        e.lines = e.lines.filter((x) => x !== l);
+        this.keepDraft();
+    }
+
+    startEdit(batchId: string, s: number, existing: any): void {
+        const lines = existing.lines.map((l: any) => this.newLine(l.lotId, l.kg));
+        for (const l of existing.lines) {
+            if (!this.feedLots.some((o) => o.lotId === l.lotId)) {
+                this.feedLots = [...this.feedLots, { lotId: l.lotId, label: l.label, unit: 'kg', quantityOnHand: 0 }];
+            }
+        }
+        this.entries[`${batchId}.${s}`] = { open: true, status: existing.status ?? 1, lines: lines.length ? lines : [this.newLine()], notes: existing.notes ?? '', fedAt: existing.fedAtTime ?? '', clientRequestId: newGuid() };
+        this.keepDraft();
+    }
+
+    cancelEdit(batchId: string, s: number): void {
+        this.entries[`${batchId}.${s}`] = this.closedEntry();
+        this.keepDraft();
+    }
+
+    total(e: Entry): number {
+        return e.lines.reduce((sum, l) => sum + (Number(l.kg) || 0), 0);
+    }
+
+    short(l: Line): boolean {
+        const lot = this.feedLots.find((o) => o.lotId === l.lotId);
+        return !!lot && Number(l.kg) > lot.quantityOnHand;
+    }
+
+    pending(): { batchId: string; session: number; e: Entry }[] {
+        return Object.entries(this.entries)
+            .filter(([, e]) => e.open)
+            .map(([k, e]) => ({ batchId: k.split('.')[0], session: Number(k.split('.')[1]), e }));
+    }
+
+    valid(): boolean {
+        return this.pending().every(({ e }) => e.status === 2 || (e.lines.length > 0 && e.lines.every((l) => l.lotId && Number(l.kg) > 0) && this.total(e) <= 1000));
+    }
+
+    justSaved: Record<string, { warnings: string[] }> = {};
+    savedKg = 0;
+
+    private kgText(kg: number | null | undefined): string {
+        return Number(kg ?? 0).toLocaleString('en-PH', { maximumFractionDigits: 3 });
+    }
+
+    private lotName(lotId: string): string {
+        return this.feedLots.find((o) => o.lotId === lotId)?.label ?? 'feed lot';
+    }
+
+    private feedingName(batchId: string, session: number): string {
+        const pond = this.sheet?.rows?.find((r: any) => r.batchId === batchId)?.pondCode ?? '';
+        return `${pond} · ${this.L.FeedingSessions[session] ?? 'Feeding ' + session}`;
+    }
+
+    private describeEntry(e: Entry): string {
+        if (e.status === 2) {
+            return 'Not fed' + (e.notes ? ' · ' + e.notes : '');
+        }
+        const lines = e.lines.map((l) => `${this.kgText(Number(l.kg))} kg ${this.lotName(l.lotId)}`).join(' + ');
+        return lines + (e.fedAt ? ' · fed ' + e.fedAt : '') + (e.notes ? ' · ' + e.notes : '');
+    }
+
+    describeSaved(x: any): string {
+        if (!x) {
+            return '';
+        }
+        if (x.status === 2) {
+            return 'Not fed' + (x.notes ? ' · ' + x.notes : '');
+        }
+        const lines = (x.lines ?? []).map((l: any) => `${this.kgText(l.kg)} kg ${l.label}`).join(' + ');
+        return lines + (x.fedAtTime ? ' · fed ' + x.fedAtTime : '') + (x.notes ? ' · ' + x.notes : '');
+    }
+
+    private othersPond(batchId: string): string {
+        if (this.can('Farm.Production.Manage') || !this.batches.some((b) => b.isMine)) {
+            return '';
+        }
+        const b = this.batches.find((x) => x.id === batchId);
+        const who = b?.lookingAfterName;
+        return b && !b.isMine && who ? `${who} ${b.coverActive || (b.technicianNames?.length ?? 1) < 2 ? 'looks' : 'look'} after this pond.` : '';
+    }
+
+    private existingOf(batchId: string, session: number): any {
+        return this.sheet?.rows?.find((r: any) => r.batchId === batchId)?.sessions?.[session - 1] ?? null;
+    }
+
+    async save(): Promise<void> {
+        const items = this.pending();
+        const corrections = items.filter((i) => this.existingOf(i.batchId, i.session));
+        if (this.feedback.reviewMode === 'all' || corrections.length || items.some((i) => this.othersPond(i.batchId))) {
+            const fed = items.filter((i) => i.e.status === 1);
+            const kg = fed.reduce((sum, i) => sum + this.total(i.e), 0);
+            const notFed = items.length - fed.length;
+            const rows = items.map((i) => {
+                const was = this.existingOf(i.batchId, i.session);
+                const short = i.e.status === 1 && i.e.lines.some((l) => this.short(l));
+                const other = this.othersPond(i.batchId);
+                const notes = [short ? "More than the lot's stock on hand; the lot will be flagged." : '', other].filter(Boolean);
+                return {
+                    label: this.feedingName(i.batchId, i.session),
+                    before: was ? this.describeSaved(was) : undefined,
+                    after: this.describeEntry(i.e),
+                    note: notes.length ? notes.join(' ') : undefined,
+                };
+            });
+            const ok = await this.feedback.review({
+                title: corrections.length === items.length ? 'Check your corrections' : 'Check the feedings before saving',
+                message: `${FarmTime.date(this.feedDate)}: ${fed.length} fed, ${this.kgText(kg)} kg drawn from stock${notFed ? `; ${notFed} not fed` : ''}.${corrections.length ? ' A corrected feeding returns its old feed to stock first.' : ''}`,
+                rows,
+                confirmText: `Save ${items.length} feeding${items.length === 1 ? '' : 's'}`,
+                cancelText: 'Back to editing',
+            });
+            if (!ok) {
+                return;
+            }
+        }
+        const sessions = this.pending().map(({ batchId, session, e }) => ({
+            batchId,
+            feedDate: this.feedDate,
+            session,
+            notes: e.notes,
+            fedAtTime: e.status === 1 && e.fedAt ? e.fedAt : null,
+            clientRequestId: e.clientRequestId,
+            expectNew: !this.existingOf(batchId, session),
+            status: e.status,
+            lines: e.status === 2 ? [] : e.lines.map((l) => ({ lotId: l.lotId, kg: Number(l.kg) })),
+        }));
+        let res: any[] = [];
+        let kept = false;
+        const label = `${sessions.length} feeding${sessions.length === 1 ? '' : 's'}, ${FarmTime.date(this.feedDate)}: ${[...new Set(this.pending().map((p) => this.pondOf(p.batchId)))].join(', ')}`;
+        if (
+            !(await this.act(async () => {
+                const r = await this.outbox.save<any[]>('Feeding', 'SaveSheet', { sessions }, label);
+                kept = r.kept;
+                res = r.kept ? [] : r.result;
+            }))
+        ) {
+            return;
+        }
+        FormDrafts.clear(this.draftKey);
+        if (kept) {
+            for (const p of this.pending()) {
+                this.entries[`${p.batchId}.${p.session}`] = this.closedEntry();
+            }
+            this.keptCount += sessions.length;
+            this.feedback.toast({ tone: 'info', text: `Kept ${sessions.length} feeding${sessions.length === 1 ? '' : 's'} on this tablet.`, detail: 'Sent by itself when the farm server can be reached.' });
+            return;
+        }
+        await this.load();
+        this.results = res;
+        this.justSaved = Object.fromEntries(res.map((r) => [`${r.session.batchId}.${r.session.session}`, { warnings: (r.warnings ?? []).map((w: any) => w.message) }]));
+        this.savedKg = res.reduce((sum, r) => sum + (r.session.status === 2 ? 0 : Number(r.session.kg) || 0), 0);
+        this.feedLots = await this.api.get<any[]>('Inventory', 'GetLotOptions', { category: 1 });
+        const toCheck = res.reduce((n, r) => n + (r.warnings?.length ?? 0), 0);
+        this.notifySaved(
+            `Saved ${res.length} feeding${res.length === 1 ? '' : 's'}.`,
+            undefined,
+            `${this.kgText(this.savedKg)} kg from stock${toCheck ? ` · ${toCheck} to check, marked on the sheet` : ''}.`
+        );
+    }
+
+    async voidSession(existing: any): Promise<void> {
+        const reason = this.voiding?.reason.trim();
+        if (!reason) {
+            return;
+        }
+        const name = this.feedingName(existing.batchId, existing.session);
+        const fed = existing.status !== 2;
+        const ok = await this.confirm(
+            fed ? 'Its feed is returned to stock with reversing movements. The feeding stays in the history as voided.' : 'The feeding stays in the history as voided.',
+            `Void ${name}?`,
+            { confirmText: 'Void feeding', rows: [{ label: 'Saved as', after: this.describeSaved(existing) }, { label: 'Reason', after: reason }] }
+        );
+        if (!ok) {
+            return;
+        }
+        if (await this.act(() => this.api.post('Feeding', 'Void', { id: existing.id, reason }))) {
+            this.notifySaved(`${name} voided.`, undefined, fed ? `${this.kgText(existing.kg)} kg returned to stock.` : undefined);
+            await this.load();
+            this.feedLots = await this.api.get<any[]>('Inventory', 'GetLotOptions', { category: 1 });
+        }
+    }
+
+    keepDraft(): void {
+        const open = Object.fromEntries(Object.entries(this.entries).filter(([, e]) => e.open));
+        if (Object.keys(open).length) {
+            FormDrafts.save(this.draftKey, open);
+        } else {
+            FormDrafts.clear(this.draftKey);
+        }
+    }
+
+    discardDraft(): void {
+        FormDrafts.clear(this.draftKey);
+        for (const k of Object.keys(this.entries)) {
+            this.entries[k] = this.closedEntry();
+        }
+        this.restoredAt = null;
+    }
+}

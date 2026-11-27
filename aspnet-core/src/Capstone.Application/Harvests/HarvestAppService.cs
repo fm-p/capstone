@@ -1,0 +1,1047 @@
+using Abp.Application.Services.Dto;
+using Abp.Authorization;
+using Abp.Domain.Repositories;
+using Abp.Runtime.Session;
+using Abp.UI;
+using Capstone.Authorization;
+using Capstone.Common;
+using Capstone.Production.Dto;
+using Capstone.Domain;
+using Capstone.Production;
+using Capstone.Sales;
+using Microsoft.EntityFrameworkCore;
+using System;
+using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace Capstone.Harvests;
+
+public class GradeLineInput
+{
+    public Guid SizeGradeId { get; set; }
+
+    [Range(0.001, 100000000, ErrorMessage = "Grade kg must be greater than zero.")]
+    public decimal Kg { get; set; }
+}
+
+public class DisposalInput
+{
+    [Range(0.001, 100000000, ErrorMessage = "Not-sold kg must be greater than zero.")]
+    public decimal Kg { get; set; }
+
+    public DisposalReason Reason { get; set; }
+
+    [StringLength(HarvestDisposal.MaxNoteLength)]
+    public string Note { get; set; }
+}
+
+public class RecordDisposalInput : DisposalInput
+{
+    public Guid HarvestId { get; set; }
+}
+
+public class CrateInput
+{
+    [Range(0.001, 10000, ErrorMessage = "Crate kg must be greater than zero.")]
+    public decimal Kg { get; set; }
+
+    public Guid? ContainerTypeId { get; set; }
+
+    public Guid? SizeGradeId { get; set; }
+
+    [Range(0, 1000, ErrorMessage = "The empty crate weight cannot be negative.")]
+    public decimal? TareKg { get; set; }
+}
+
+public class CrateDto
+{
+    public int CrateNo { get; set; }
+
+    public decimal Kg { get; set; }
+
+    public Guid? SizeGradeId { get; set; }
+    public string SizeLabel { get; set; }
+    public Guid? ContainerTypeId { get; set; }
+    public string ContainerName { get; set; }
+    public decimal? TareKg { get; set; }
+
+    public decimal? GrossKg { get; set; }
+
+    public Guid? SaleId { get; set; }
+}
+
+public class SaveHarvestInput
+{
+    public Guid? Id { get; set; }
+
+    public Guid? ClientRequestId { get; set; }
+
+    public string RowVersion { get; set; }
+    public Guid BatchId { get; set; }
+    public DateTime HarvestedAt { get; set; }
+    public HarvestType HarvestType { get; set; }
+
+    public Guid? BuyerId { get; set; }
+
+    public WeighedBy? WeighedBy { get; set; }
+
+    public bool? ShrimpLeft { get; set; }
+
+    public bool PondEmptiedConfirmed { get; set; }
+
+    public EmergencyReason? EmergencyReason { get; set; }
+
+    [StringLength(Harvest.MaxEmergencyNoteLength)]
+    public string EmergencyNote { get; set; }
+
+    public DateOnly? FollowUpOn { get; set; }
+
+    [Range(0.001, 100000000, ErrorMessage = "Total kg must be greater than zero.")]
+    public decimal TotalKg { get; set; }
+
+    [Range(0, 100000)]
+    public int? Boxes { get; set; }
+
+    [Range(0.01, 60, ErrorMessage = "Sampled ABW must be between 0.01 and 60 g.")]
+    public decimal? AbwG { get; set; }
+
+    public bool UseHarvestAbwForBiomass { get; set; } = true;
+
+    [Range(0.01, 1000000, ErrorMessage = "The sample weight must be greater than zero.")]
+    public decimal? AbwSampleWeightG { get; set; }
+
+    [Range(1, 100000, ErrorMessage = "The sample piece count must be at least 1.")]
+    public int? AbwSamplePieces { get; set; }
+
+    [Range(0, 100000000)]
+    public long? FinalCount { get; set; }
+
+    [Range(0, 100000000)]
+    public long? DeadAtHarvest { get; set; }
+
+    public bool? SmoothShell { get; set; }
+    public bool? IntactAppendages { get; set; }
+    public bool? NoNecrosis { get; set; }
+
+    [StringLength(Harvest.MaxNotesLength)]
+    public string QualityNotes { get; set; }
+
+    public List<GradeLineInput> GradeLines { get; set; } = new();
+    public List<DisposalInput> Disposals { get; set; } = new();
+
+    public List<CrateInput> Crates { get; set; } = new();
+}
+
+public class GradeLineDto
+{
+    public Guid Id { get; set; }
+    public Guid SizeGradeId { get; set; }
+    public string SizeLabel { get; set; }
+    public int? MinCountPerKg { get; set; }
+    public int? MaxCountPerKg { get; set; }
+    public bool IsUngraded { get; set; }
+    public decimal Kg { get; set; }
+    public decimal SoldKg { get; set; }
+    public decimal UnsoldKg { get; set; }
+}
+
+public class DisposalDto
+{
+    public Guid Id { get; set; }
+    public decimal Kg { get; set; }
+    public DisposalReason Reason { get; set; }
+    public string Note { get; set; }
+    public DateTime CreationTime { get; set; }
+    public string RecordedBy { get; set; }
+}
+
+public enum HarvestSaleStatus
+{
+    Unsold = 1,
+
+    PartlySold = 2,
+
+    Sold = 3,
+}
+
+public class GetHarvestsInput : PagedInput
+{
+    public Guid? BatchId { get; set; }
+    public HarvestType? HarvestType { get; set; }
+
+    public Guid? BuyerId { get; set; }
+
+    public DateOnly? From { get; set; }
+    public DateOnly? To { get; set; }
+
+    public HarvestSaleStatus? SaleStatus { get; set; }
+
+    public bool UnaccountedOnly { get; set; }
+}
+
+public class HarvestDto
+{
+    public string RowVersion { get; set; }
+
+    public Guid Id { get; set; }
+    public Guid BatchId { get; set; }
+    public string BatchCode { get; set; }
+    public string PondCode { get; set; }
+    public string CycleCode { get; set; }
+    public BatchStatus BatchStatus { get; set; }
+    public DateTime HarvestedAtUtc { get; set; }
+    public HarvestType HarvestType { get; set; }
+
+    public string LotCode { get; set; }
+
+    public Guid? BuyerId { get; set; }
+    public string BuyerName { get; set; }
+    public WeighedBy? WeighedBy { get; set; }
+    public bool? ShrimpLeft { get; set; }
+    public EmergencyReason? EmergencyReason { get; set; }
+    public string EmergencyNote { get; set; }
+    public decimal TotalKg { get; set; }
+    public int? Boxes { get; set; }
+    public decimal? AbwG { get; set; }
+    public bool UseHarvestAbwForBiomass { get; set; }
+    public decimal? AbwSampleWeightG { get; set; }
+    public int? AbwSamplePieces { get; set; }
+    public long? FinalCount { get; set; }
+    public long? DeadAtHarvest { get; set; }
+    public bool? SmoothShell { get; set; }
+    public bool? IntactAppendages { get; set; }
+    public bool? NoNecrosis { get; set; }
+    public string QualityNotes { get; set; }
+    public List<GradeLineDto> GradeLines { get; set; } = new();
+    public List<DisposalDto> Disposals { get; set; } = new();
+
+    public List<CrateDto> Crates { get; set; } = new();
+    public decimal GradedKg { get; set; }
+
+    public decimal UngradedRemainderKg { get; set; }
+
+    public decimal HarvestedPieces { get; set; }
+    public decimal SoldKg { get; set; }
+    public decimal NotSoldKg { get; set; }
+
+    public decimal UnaccountedKg { get; set; }
+
+    public HarvestSaleStatus SaleStatus { get; set; }
+
+    public DateOnly? FollowUpOn { get; set; }
+
+    public bool FollowUpDue { get; set; }
+
+    public DateOnly? FollowUpChosenOn { get; set; }
+
+    public string RecordedBy { get; set; }
+    public DateTime CreationTime { get; set; }
+    public bool CanEdit { get; set; }
+
+    public List<WarningDto> Warnings { get; set; } = new();
+}
+
+public class HarvestFollowUpDto
+{
+    public Guid HarvestId { get; set; }
+    public string LotCode { get; set; }
+    public string PondCode { get; set; }
+    public string BatchCode { get; set; }
+    public decimal UnaccountedKg { get; set; }
+    public DateOnly FollowUpOn { get; set; }
+    public DateTime HarvestedAtUtc { get; set; }
+}
+
+public class SizeGradeOptionDto
+{
+    public Guid Id { get; set; }
+    public string Label { get; set; }
+    public int? MinCountPerKg { get; set; }
+    public int? MaxCountPerKg { get; set; }
+    public bool IsUngraded { get; set; }
+}
+
+[AbpAuthorize(PermissionNames.Harvests)]
+public class HarvestAppService : CapstoneAppServiceBase
+{
+    private readonly IRepository<Harvest, Guid> _harvests;
+    private readonly IRepository<HarvestGradeLine, Guid> _gradeLines;
+    private readonly IRepository<HarvestDisposal, Guid> _disposals;
+    private readonly IRepository<HarvestCrate, Guid> _crates;
+    private readonly IRepository<ContainerType, Guid> _containerTypes;
+    private readonly IRepository<Resources.Buyer, Guid> _buyers;
+    private readonly HarvestLotCoder _lotCoder;
+    private readonly IRepository<SizeGrade, Guid> _grades;
+    private readonly IRepository<PondBatch, Guid> _batches;
+    private readonly IRepository<BatchFailure, Guid> _failures;
+    private readonly IRepository<SaleLine, Guid> _saleLines;
+    private readonly IRepository<Sale, Guid> _sales;
+    private readonly TreatmentWithdrawal _withdrawal;
+
+    public HarvestAppService(IRepository<Harvest, Guid> harvests, IRepository<HarvestGradeLine, Guid> gradeLines, IRepository<HarvestDisposal, Guid> disposals,
+        IRepository<SizeGrade, Guid> grades, IRepository<PondBatch, Guid> batches, IRepository<SaleLine, Guid> saleLines, IRepository<Sale, Guid> sales,
+        TreatmentWithdrawal withdrawal, IRepository<HarvestCrate, Guid> crates, IRepository<ContainerType, Guid> containerTypes,
+        IRepository<Resources.Buyer, Guid> buyers, HarvestLotCoder lotCoder, IRepository<BatchFailure, Guid> failures)
+    {
+        _buyers = buyers;
+        _lotCoder = lotCoder;
+        _crates = crates;
+        _containerTypes = containerTypes;
+        _harvests = harvests;
+        _gradeLines = gradeLines;
+        _disposals = disposals;
+        _grades = grades;
+        _batches = batches;
+        _failures = failures;
+        _saleLines = saleLines;
+        _sales = sales;
+        _withdrawal = withdrawal;
+    }
+
+    private static readonly string[] HarvestSortKeys = { "harvestedAt", "totalKg", "harvestType", "lotCode", "pondCode", "soldKg", "unaccountedKg" };
+
+    private IQueryable<Harvest> Filtered(GetHarvestsInput input, TimeZoneInfo zone)
+    {
+        var query = Query()
+            .Where(h => !input.BatchId.HasValue || h.BatchId == input.BatchId)
+            .Where(h => !input.HarvestType.HasValue || h.HarvestType == input.HarvestType);
+        if (input.BuyerId.HasValue)
+        {
+            var buyerId = input.BuyerId.Value;
+            var soldToBuyer = from l in _saleLines.GetAll()
+                              join sale in _sales.GetAll() on l.SaleId equals sale.Id
+                              where sale.BuyerId == buyerId
+                              select l.HarvestGradeLine.HarvestId;
+            query = query.Where(h => h.BuyerId == buyerId || soldToBuyer.Contains(h.Id));
+        }
+
+        if (input.From.HasValue)
+        {
+            var fromUtc = FarmClock.StartOfDayUtc(input.From.Value, zone);
+            query = query.Where(h => h.HarvestedAtUtc >= fromUtc);
+        }
+
+        if (input.To.HasValue)
+        {
+            var toUtc = FarmClock.StartOfDayUtc(input.To.Value.AddDays(1), zone);
+            query = query.Where(h => h.HarvestedAtUtc < toUtc);
+        }
+
+        var s = input.Search?.Trim();
+        return string.IsNullOrEmpty(s) ? query
+            : query.Where(h => h.Batch.BatchCode.Contains(s) || h.Batch.Pond.PondCode.Contains(s) || h.Batch.Cycle.CycleCode.Contains(s) || h.LotCode.Contains(s));
+    }
+
+    private static List<HarvestDto> ByBalance(List<HarvestDto> harvests, GetHarvestsInput input) =>
+        harvests
+            .Where(h => !input.SaleStatus.HasValue || h.SaleStatus == input.SaleStatus)
+            .Where(h => !input.UnaccountedOnly || h.UnaccountedKg > 0)
+            .ToList();
+
+    private async Task<List<HarvestDto>> MatchingAsync(GetHarvestsInput input)
+    {
+        var zone = await Farm.GetTimeZoneAsync();
+        return ByBalance(await MapAsync(await Filtered(input, zone).OrderByDescending(h => h.HarvestedAtUtc).ToListAsync()), input);
+    }
+
+    public virtual async Task<List<StatusCountDto>> GetTypeCounts(GetHarvestsInput input)
+    {
+        input.HarvestType = null;
+        if (input.SaleStatus.HasValue || input.UnaccountedOnly)
+        {
+            return (await MatchingAsync(input)).GroupBy(h => h.HarvestType).Select(g => new StatusCountDto { Status = (int)g.Key, Count = g.Count() }).ToList();
+        }
+
+        var zone = await Farm.GetTimeZoneAsync();
+        return await Filtered(input, zone).GroupBy(h => h.HarvestType).Select(g => new StatusCountDto { Status = (int)g.Key, Count = g.Count() }).ToListAsync();
+    }
+
+    public const int UnaccountedCountStatus = 9;
+
+    public virtual async Task<List<StatusCountDto>> GetSaleStatusCounts(GetHarvestsInput input)
+    {
+        input.SaleStatus = null;
+        input.UnaccountedOnly = false;
+        var all = await MatchingAsync(input);
+        var counts = all.GroupBy(h => h.SaleStatus).Select(g => new StatusCountDto { Status = (int)g.Key, Count = g.Count() }).ToList();
+        counts.Add(new StatusCountDto { Status = UnaccountedCountStatus, Count = all.Count(h => h.UnaccountedKg > 0) });
+        return counts;
+    }
+
+    public virtual async Task<PagedResultDto<HarvestDto>> GetList(GetHarvestsInput input)
+    {
+        var sort = SortSpec.Parse(input.Sorting, HarvestSortKeys, "harvestedAt", true);
+        if (input.SaleStatus.HasValue || input.UnaccountedOnly || sort.Key is "soldKg" or "unaccountedKg")
+        {
+            var all = await MatchingAsync(input);
+            var sorted = sort.Key switch
+            {
+                "totalKg" => sort.Apply(all, h => h.TotalKg),
+                "harvestType" => sort.Apply(all, h => (int)h.HarvestType),
+                "lotCode" => sort.Apply(all, h => h.LotCode ?? string.Empty),
+                "pondCode" => sort.Apply(all, h => h.PondCode ?? string.Empty),
+                "soldKg" => sort.Apply(all, h => h.SoldKg),
+                "unaccountedKg" => sort.Apply(all, h => h.UnaccountedKg),
+                _ => sort.Apply(all, h => h.HarvestedAtUtc),
+            };
+            return sorted.ThenByDescending(h => h.HarvestedAtUtc).ToList().ToPage(input);
+        }
+
+        var zone = await Farm.GetTimeZoneAsync();
+        var query = Filtered(input, zone);
+        var total = await query.CountAsync();
+        var ordered = sort.Key switch
+        {
+            "totalKg" => sort.Apply(query, h => h.TotalKg).ThenByDescending(h => h.HarvestedAtUtc),
+            "harvestType" => sort.Apply(query, h => h.HarvestType).ThenByDescending(h => h.HarvestedAtUtc),
+            "lotCode" => sort.Apply(query, h => h.LotCode).ThenByDescending(h => h.HarvestedAtUtc),
+            "pondCode" => sort.Apply(query, h => h.Batch.Pond.PondCode).ThenByDescending(h => h.HarvestedAtUtc),
+            _ => sort.Apply(query, h => h.HarvestedAtUtc),
+        };
+        var harvests = await ordered.Skip(input.SkipCount).Take(input.MaxResultCount).ToListAsync();
+        return new PagedResultDto<HarvestDto>(total, await MapAsync(harvests));
+    }
+
+    internal async Task<List<HarvestDto>> ListAllAsync(GetHarvestsInput input) => await MatchingAsync(input);
+
+    public virtual async Task<HarvestDto> Get(Guid id)
+    {
+        var h = await Query().FirstOrDefaultAsync(x => x.Id == id) ?? throw new UserFriendlyException("Harvest not found.");
+        return (await MapAsync(new List<Harvest> { h })).Single();
+    }
+
+    public virtual async Task<List<SizeGradeOptionDto>> GetGradeOptions()
+    {
+        var grades = await _grades.GetAll().AsNoTracking().Where(g => g.IsActive).ToListAsync();
+        return grades.OrderBy(g => g.IsUngraded).ThenBy(g => g.SortOrder).ThenBy(g => g.MinCountPerKg)
+            .Select(g => new SizeGradeOptionDto { Id = g.Id, Label = g.Label, MinCountPerKg = g.MinCountPerKg, MaxCountPerKg = g.MaxCountPerKg, IsUngraded = g.IsUngraded })
+            .ToList();
+    }
+
+    [AbpAuthorize(PermissionNames.Harvests_Create)]
+    public virtual async Task<HarvestDto> Create(SaveHarvestInput input)
+    {
+        await OneRequestAtATimeAsync("harvest", input.ClientRequestId);
+        if (input.ClientRequestId.HasValue && await _harvests.GetAll().AnyAsync(x => x.ClientRequestId == input.ClientRequestId))
+        {
+            var existing = await _harvests.GetAll().Where(x => x.ClientRequestId == input.ClientRequestId).Select(x => x.Id).FirstAsync();
+            return await Get(existing);
+        }
+
+        if (RowLocker != null)
+        {
+            await RowLocker.LockAsync(RowLockTarget.Batch, input.BatchId);
+        }
+
+        var batch = await _batches.FirstOrDefaultAsync(b => b.Id == input.BatchId) ?? throw new UserFriendlyException("Batch not found.");
+        batch.EnsureNotClosed();
+        var hasLegacyIncident = await HasLegacyIncidentAsync(batch);
+        if (!batch.CanRecordHarvest(hasLegacyIncident))
+        {
+            throw new UserFriendlyException($"This batch is {batch.Status}; its Final harvest is already recorded.");
+        }
+
+        var harvest = new Harvest { Id = Guid.NewGuid(), BatchId = batch.Id, ClientRequestId = input.ClientRequestId };
+        var warnings = await ApplyAsync(harvest, batch, input, isNew: true);
+        await IssueLotCodeAsync(harvest, batch, warnings);
+        await _harvests.InsertAsync(harvest);
+        await CurrentUnitOfWork.SaveChangesAsync();
+        return await WithWarningsAsync(await Get(harvest.Id), warnings);
+    }
+
+    [AbpAuthorize(PermissionNames.Harvests_Create)]
+    public virtual async Task<HarvestDto> Update(SaveHarvestInput input)
+    {
+        if (!input.Id.HasValue)
+        {
+            throw new UserFriendlyException("Harvest id is required.");
+        }
+
+        if (RowLocker != null)
+        {
+            await RowLocker.LockAsync(RowLockTarget.Harvest, input.Id.Value);
+        }
+
+        var harvest = await _harvests.GetAll().Include(h => h.GradeLines).Include(h => h.Disposals).Include(h => h.Crates).FirstOrDefaultAsync(h => h.Id == input.Id.Value)
+                      ?? throw new UserFriendlyException("Harvest not found.");
+        Production.Concurrency.Check(harvest.RowVersion, input.RowVersion);
+        if (RowLocker != null)
+        {
+            await RowLocker.LockAsync(RowLockTarget.Batch, harvest.BatchId);
+        }
+
+        var batch = await _batches.GetAsync(harvest.BatchId);
+        batch.EnsureNotClosed();
+        var hasLegacyIncident = await HasLegacyIncidentAsync(batch);
+        if (!batch.CanRecordHarvest(hasLegacyIncident) && batch.Status != BatchStatus.Harvested)
+        {
+            throw new UserFriendlyException($"This batch is {batch.Status} and cannot be corrected with another harvest.");
+        }
+        if (harvest.CreatorUserId != AbpSession.UserId && !await IsGrantedAsync(PermissionNames.Harvests_EditAny))
+        {
+            throw new AbpAuthorizationException("You can only edit harvests you recorded.");
+        }
+
+        if (input.BatchId != Guid.Empty && input.BatchId != harvest.BatchId)
+        {
+            throw new UserFriendlyException("A harvest cannot move to another batch.");
+        }
+
+        input.Disposals = harvest.Disposals
+            .Select(d => new DisposalInput { Kg = d.Kg, Reason = d.Reason, Note = d.Note })
+            .ToList();
+
+        var warnings = await ApplyAsync(harvest, batch, input, isNew: false);
+        if (harvest.LotCode == null)
+        {
+            await IssueLotCodeAsync(harvest, batch, warnings);
+        }
+
+        await CurrentUnitOfWork.SaveChangesAsync();
+        return await WithWarningsAsync(await Get(harvest.Id), warnings);
+    }
+
+    [AbpAuthorize(PermissionNames.Harvests_Create)]
+    public virtual async Task<HarvestDto> RecordDisposal(RecordDisposalInput input)
+    {
+        if (input == null || input.HarvestId == Guid.Empty || input.Kg <= 0)
+        {
+            throw new UserFriendlyException("Choose a harvest and enter not-sold kg greater than zero.");
+        }
+
+        if (!Enum.IsDefined(input.Reason))
+        {
+            throw new UserFriendlyException("Choose a reason for this not-sold entry.");
+        }
+
+        if (RowLocker != null)
+        {
+            await RowLocker.LockAsync(RowLockTarget.Harvest, input.HarvestId);
+        }
+
+        var harvest = await _harvests.GetAll()
+            .Include(h => h.Disposals)
+            .Include(h => h.GradeLines)
+            .FirstOrDefaultAsync(h => h.Id == input.HarvestId)
+            ?? throw new UserFriendlyException("Harvest not found.");
+
+        if (RowLocker != null)
+        {
+            await RowLocker.LockAsync(RowLockTarget.Batch, harvest.BatchId);
+        }
+
+        var batch = await _batches.GetAsync(harvest.BatchId);
+        batch.EnsureNotClosed();
+        if (harvest.CreatorUserId != AbpSession.UserId && !await IsGrantedAsync(PermissionNames.Harvests_EditAny))
+        {
+            throw new AbpAuthorizationException("You can only record dispositions for harvests you recorded.");
+        }
+
+        var sold = (await SoldByGradeLineAsync(harvest.GradeLines.Select(g => g.Id).ToList())).Values.Sum();
+        var alreadyNotSold = harvest.Disposals.Sum(d => d.Kg);
+        if (sold + alreadyNotSold + input.Kg > harvest.TotalKg)
+        {
+            throw new UserFriendlyException(
+                $"Sold {sold:0.###} kg + already not sold {alreadyNotSold:0.###} kg + this entry {input.Kg:0.###} kg is more than the harvest total of {harvest.TotalKg:0.###} kg.");
+        }
+
+        harvest.Disposals.Add(new HarvestDisposal
+        {
+            HarvestId = harvest.Id,
+            TenantId = AbpSession.TenantId ?? throw new AbpAuthorizationException("A farm tenant is required."),
+            Kg = input.Kg,
+            Reason = input.Reason,
+            Note = string.IsNullOrWhiteSpace(input.Note) ? null : input.Note.Trim(),
+        });
+
+        await CurrentUnitOfWork.SaveChangesAsync();
+        return await Get(harvest.Id);
+    }
+
+    private async Task IssueLotCodeAsync(Harvest harvest, PondBatch batch, List<WarningDto> warnings)
+    {
+        var day = FarmClock.LocalDate(harvest.HarvestedAtUtc, await Farm.GetTimeZoneAsync());
+        var lot = await _lotCoder.IssueAsync(Farm.TenantId, batch.PondId, day);
+        harvest.LotCode = lot.Code;
+        if (lot.Problem != null)
+        {
+            warnings.Add(new WarningDto { Kind = "LotCode", Message = $"No lot code yet. {lot.Problem} Then open this harvest and save it again to get its lot code." });
+        }
+    }
+
+    internal async Task<List<HarvestFollowUpDto>> GetFollowUpsDueAsync()
+    {
+        var open = await Query().Where(h => h.Batch.Status != BatchStatus.Closed).ToListAsync();
+        return (await MapAsync(open)).Where(h => h.FollowUpDue)
+            .OrderBy(h => h.FollowUpOn).ThenBy(h => h.HarvestedAtUtc)
+            .Select(h => new HarvestFollowUpDto
+            {
+                HarvestId = h.Id, LotCode = h.LotCode, PondCode = h.PondCode, BatchCode = h.BatchCode,
+                UnaccountedKg = h.UnaccountedKg, FollowUpOn = h.FollowUpOn!.Value, HarvestedAtUtc = h.HarvestedAtUtc,
+            }).ToList();
+    }
+
+    private async Task<bool> HasLegacyIncidentAsync(PondBatch batch)
+    {
+        if (batch.Status != BatchStatus.Failed)
+        {
+            return false;
+        }
+
+        if (!await _failures.GetAll().AnyAsync(f => f.BatchId == batch.Id))
+        {
+            throw new UserFriendlyException("This batch has a legacy incident status but no historical incident record. Contact an administrator before recording or correcting harvests.");
+        }
+
+        return true;
+    }
+
+    private IQueryable<Harvest> Query() => _harvests.GetAll().AsNoTracking()
+        .Include(h => h.GradeLines).ThenInclude(g => g.SizeGrade)
+        .Include(h => h.Disposals)
+        .Include(h => h.Crates)
+        .Include(h => h.Buyer)
+        .Include(h => h.Batch).ThenInclude(b => b.Pond)
+        .Include(h => h.Batch).ThenInclude(b => b.Cycle);
+
+    private async Task<List<WarningDto>> ApplyAsync(Harvest harvest, PondBatch batch, SaveHarvestInput input, bool isNew)
+    {
+        var warnings = new List<WarningDto>();
+        if (!Enum.IsDefined(input.HarvestType))
+        {
+            throw new UserFriendlyException("Choose Partial, Final or Emergency harvest.");
+        }
+
+        if (input.HarvestType == HarvestType.Total && !input.PondEmptiedConfirmed)
+        {
+            throw new UserFriendlyException("Confirm that no shrimp remain in the pond after this Final harvest.");
+        }
+
+        if (input.HarvestType == HarvestType.Emergency)
+        {
+            if (!input.ShrimpLeft.HasValue)
+            {
+                throw new UserFriendlyException("Say whether there are still shrimp in the pond after the emergency harvest.");
+            }
+
+            if (!input.EmergencyReason.HasValue || !Enum.IsDefined(input.EmergencyReason.Value))
+            {
+                throw new UserFriendlyException("Choose why the emergency harvest was made.");
+            }
+
+            if (input.EmergencyReason == EmergencyReason.Other && string.IsNullOrWhiteSpace(input.EmergencyNote))
+            {
+                throw new UserFriendlyException("Describe the reason for the emergency harvest.");
+            }
+        }
+
+        var emptiesPond = input.HarvestType == HarvestType.Total || (input.HarvestType == HarvestType.Emergency && input.ShrimpLeft == false);
+
+        var zone = await Farm.GetTimeZoneAsync();
+        var at = FarmClock.ToUtc(input.HarvestedAt);
+        if (at > DateTime.UtcNow.AddMinutes(5))
+        {
+            throw new UserFriendlyException("The harvest time cannot be in the future.");
+        }
+
+        var day = FarmClock.LocalDate(at, zone);
+        if (input.FollowUpOn.HasValue && input.FollowUpOn.Value < day)
+        {
+            throw new UserFriendlyException("The follow-up day cannot be before the harvest date.");
+        }
+
+        if (batch.StockingDate.HasValue && day < batch.StockingDate.Value)
+        {
+            throw new UserFriendlyException($"The harvest date cannot be before the stocking date ({batch.StockingDate:yyyy-MM-dd}).");
+        }
+
+        var others = await _harvests.GetAll().AsNoTracking().Where(h => h.BatchId == batch.Id && h.Id != harvest.Id)
+            .Select(h => new { h.HarvestType, h.ShrimpLeft, h.HarvestedAtUtc }).ToListAsync();
+        var otherFinal = others.FirstOrDefault(o => o.HarvestType == HarvestType.Total || (o.HarvestType == HarvestType.Emergency && o.ShrimpLeft == false));
+        if (emptiesPond && otherFinal != null)
+        {
+            throw new UserFriendlyException("This batch already has its Final harvest (a Final harvest, or an Emergency harvest with no shrimp left). Record this one as Partial, or correct that harvest.");
+        }
+
+        if (otherFinal != null && day > FarmClock.LocalDate(otherFinal.HarvestedAtUtc, zone))
+        {
+            throw new UserFriendlyException($"The batch had its Final harvest on {FarmClock.LocalDate(otherFinal.HarvestedAtUtc, zone):yyyy-MM-dd}; a harvest cannot be dated after it.");
+        }
+
+        if (emptiesPond && others.Any(o => FarmClock.LocalDate(o.HarvestedAtUtc, zone) > day))
+        {
+            throw new UserFriendlyException("The Final harvest must be the batch's last harvest; another harvest is dated after it.");
+        }
+
+        if (input.BuyerId.HasValue)
+        {
+            var buyer = await _buyers.FirstOrDefaultAsync(b => b.Id == input.BuyerId.Value) ?? throw new UserFriendlyException("Choose a buyer of this farm.");
+            if (!buyer.IsActive && buyer.Id != harvest.BuyerId)
+            {
+                throw new UserFriendlyException("The selected buyer is inactive.");
+            }
+        }
+
+        if (input.WeighedBy.HasValue && !Enum.IsDefined(input.WeighedBy.Value))
+        {
+            throw new UserFriendlyException("Choose whose scale was used.");
+        }
+
+        var crates = input.Crates ?? new List<CrateInput>();
+        if (crates.Count > HarvestCrate.MaxCrates)
+        {
+            throw new UserFriendlyException($"A harvest can have at most {HarvestCrate.MaxCrates} crates.");
+        }
+
+        if (crates.Any(c => c.Kg <= 0))
+        {
+            throw new UserFriendlyException("Each crate must weigh more than zero kg.");
+        }
+
+        var typeIds = crates.Where(c => c.ContainerTypeId.HasValue).Select(c => c.ContainerTypeId.Value).Distinct().ToList();
+        var types = await _containerTypes.GetAll().AsNoTracking().Where(t => typeIds.Contains(t.Id)).ToDictionaryAsync(t => t.Id);
+        if (types.Count != typeIds.Count)
+        {
+            throw new UserFriendlyException("Choose a crate type of this farm, or none, for every crate.");
+        }
+
+        var tally = new List<HarvestCrate>();
+        for (var i = 0; i < crates.Count; i++)
+        {
+            var c = crates[i];
+            var type = c.ContainerTypeId.HasValue ? types[c.ContainerTypeId.Value] : null;
+            var tare = c.TareKg ?? type?.TareKg;
+            tare = tare > 0 ? tare : null;
+            var net = c.Kg - (tare ?? 0m);
+            if (net <= 0)
+            {
+                throw new UserFriendlyException($"Crate {i + 1}: {c.Kg:0.###} kg is not more than the empty crate ({type?.Name ?? "Crate"}, {tare:0.###} kg).");
+            }
+
+            tally.Add(new HarvestCrate
+            {
+                CrateNo = i + 1, Kg = net, SizeGradeId = c.SizeGradeId, ContainerTypeId = type?.Id, ContainerName = type?.Name, TareKg = tare, GrossKg = tare.HasValue ? c.Kg : null,
+            });
+        }
+
+        if (crates.Count > 0)
+        {
+            input.TotalKg = tally.Sum(c => c.Kg);
+            input.Boxes = crates.Count;
+        }
+
+        if (tally.Any(c => c.SizeGradeId.HasValue))
+        {
+            var crateGradeIds = tally.Where(c => c.SizeGradeId.HasValue).Select(c => c.SizeGradeId.Value).Distinct().ToList();
+            if (await _grades.GetAll().CountAsync(g => crateGradeIds.Contains(g.Id)) != crateGradeIds.Count)
+            {
+                throw new UserFriendlyException("Choose a size grade of this farm for every graded crate.");
+            }
+
+            Guid? ungradedId = null;
+            if (tally.Any(c => !c.SizeGradeId.HasValue))
+            {
+                ungradedId = await _grades.GetAll().Where(g => g.MinCountPerKg == null && g.MaxCountPerKg == null).OrderByDescending(g => g.IsActive)
+                                 .Select(g => (Guid?)g.Id).FirstOrDefaultAsync()
+                             ?? throw new UserFriendlyException($"Some crates have no size grade. Grade every crate, or add the \"{SizeGrade.UngradedLabel}\" grade.");
+            }
+
+            input.GradeLines = tally.GroupBy(c => c.SizeGradeId ?? ungradedId.Value)
+                .Select(g => new GradeLineInput { SizeGradeId = g.Key, Kg = g.Sum(c => c.Kg) }).ToList();
+        }
+
+        if (input.AbwSampleWeightG.HasValue != input.AbwSamplePieces.HasValue)
+        {
+            throw new UserFriendlyException("Enter both the sample weight and the number of pieces, or leave both empty.");
+        }
+
+        if (input.AbwSampleWeightG.HasValue)
+        {
+            var abw = Harvest.AbwFromSample(input.AbwSampleWeightG.Value, input.AbwSamplePieces.Value);
+            if (abw < 0.01m || abw > 60m)
+            {
+                throw new UserFriendlyException($"The sample gives an ABW of {abw:0.##} g; it must be between 0.01 and 60 g. Check the weight (in grams) and the piece count.");
+            }
+
+            input.AbwG = abw;
+        }
+
+        if (input.FinalCount.HasValue && batch.PlCountStocked.HasValue && input.FinalCount.Value > batch.PlCountStocked.Value)
+        {
+            throw new UserFriendlyException($"The final count cannot be more than the stocking count ({batch.PlCountStocked:N0}).");
+        }
+
+        var submittedLines = input.GradeLines ?? new List<GradeLineInput>();
+        if (submittedLines.GroupBy(l => l.SizeGradeId).Any(g => g.Count() > 1))
+        {
+            throw new UserFriendlyException("Each size grade can appear only once in a harvest.");
+        }
+
+        var submittedGradeIds = submittedLines.Select(l => l.SizeGradeId).ToList();
+        var submittedGrades = await _grades.GetAll().Where(g => submittedGradeIds.Contains(g.Id)).Select(g => g.Id).ToListAsync();
+        if (submittedGrades.Count != submittedGradeIds.Count)
+        {
+            throw new UserFriendlyException("Choose a size grade of this farm for every grade line.");
+        }
+
+        var submittedKg = submittedLines.Sum(l => l.Kg);
+        if (submittedKg > input.TotalKg)
+        {
+            throw new UserFriendlyException($"Grade lines total {submittedKg:0.###} kg, which is more than the harvest total of {input.TotalKg:0.###} kg.");
+        }
+
+        if (!await Farm.GetUsesSizeGradingAsync())
+        {
+            await UseOneUngradedLineAsync(harvest, input, tally);
+        }
+
+        var lines = input.GradeLines ?? new List<GradeLineInput>();
+        if (lines.GroupBy(l => l.SizeGradeId).Any(g => g.Count() > 1))
+        {
+            throw new UserFriendlyException("Each size grade can appear only once in a harvest.");
+        }
+
+        var gradeIds = lines.Select(l => l.SizeGradeId).ToList();
+        var grades = await _grades.GetAll().Where(g => gradeIds.Contains(g.Id)).ToListAsync();
+        if (grades.Count != gradeIds.Count)
+        {
+            throw new UserFriendlyException("Choose a size grade of this farm for every grade line.");
+        }
+
+        var gradedKg = lines.Sum(l => l.Kg);
+        if (gradedKg > input.TotalKg)
+        {
+            throw new UserFriendlyException($"Grade lines total {gradedKg:0.###} kg, which is more than the harvest total of {input.TotalKg:0.###} kg.");
+        }
+
+        var soldByLine = isNew ? new Dictionary<Guid, decimal>() : await SoldByGradeLineAsync(harvest.GradeLines.Select(g => g.Id).ToList());
+        foreach (var existing in harvest.GradeLines)
+        {
+            var sold = soldByLine.TryGetValue(existing.Id, out var s) ? s : 0m;
+            var replacement = lines.FirstOrDefault(l => l.SizeGradeId == existing.SizeGradeId);
+            if (sold > 0 && (replacement == null || replacement.Kg < sold))
+            {
+                var label = (await _grades.GetAsync(existing.SizeGradeId)).Label;
+                throw new UserFriendlyException($"{sold:0.###} kg of grade {label} is already sold; that grade line cannot be removed or go below it.");
+            }
+        }
+
+        var disposals = isNew ? input.Disposals ?? new List<DisposalInput>() : harvest.Disposals
+            .Select(d => new DisposalInput { Kg = d.Kg, Reason = d.Reason, Note = d.Note }).ToList();
+        if (disposals.Any(d => !Enum.IsDefined(d.Reason)))
+        {
+            throw new UserFriendlyException("Choose a reason for each not-sold entry.");
+        }
+
+        var soldTotal = soldByLine.Values.Sum();
+        var notSold = disposals.Sum(d => d.Kg);
+        if (soldTotal + notSold > input.TotalKg)
+        {
+            throw new UserFriendlyException($"Sold {soldTotal:0.###} kg + not sold {notSold:0.###} kg is more than the harvest total of {input.TotalKg:0.###} kg.");
+        }
+
+        var wasFinal = !isNew && harvest.EmptiesPond;
+        harvest.HarvestedAtUtc = at;
+        harvest.HarvestType = input.HarvestType;
+        var emergency = input.HarvestType == HarvestType.Emergency;
+        harvest.ShrimpLeft = emergency ? input.ShrimpLeft : null;
+        harvest.EmergencyReason = emergency ? input.EmergencyReason : null;
+        harvest.EmergencyNote = emergency && !string.IsNullOrWhiteSpace(input.EmergencyNote) ? input.EmergencyNote.Trim() : null;
+        harvest.FollowUpOn = input.FollowUpOn;
+        harvest.BuyerId = input.BuyerId;
+        harvest.WeighedBy = input.WeighedBy;
+        harvest.TotalKg = input.TotalKg;
+        harvest.Boxes = input.Boxes;
+        harvest.AbwG = input.AbwG;
+        harvest.UseHarvestAbwForBiomass = input.HarvestType == HarvestType.Partial && input.AbwG.HasValue && input.UseHarvestAbwForBiomass;
+        harvest.AbwSampleWeightG = input.AbwSampleWeightG;
+        harvest.AbwSamplePieces = input.AbwSamplePieces;
+        harvest.FinalCount = input.FinalCount;
+        harvest.DeadAtHarvest = input.DeadAtHarvest;
+        harvest.SmoothShell = input.SmoothShell;
+        harvest.IntactAppendages = input.IntactAppendages;
+        harvest.NoNecrosis = input.NoNecrosis;
+        harvest.QualityNotes = string.IsNullOrWhiteSpace(input.QualityNotes) ? null : input.QualityNotes.Trim();
+
+        foreach (var existing in harvest.GradeLines.ToList())
+        {
+            var replacement = lines.FirstOrDefault(l => l.SizeGradeId == existing.SizeGradeId);
+            if (replacement == null)
+            {
+                harvest.GradeLines.Remove(existing);
+                await _gradeLines.DeleteAsync(existing);
+            }
+            else
+            {
+                existing.Kg = replacement.Kg;
+            }
+        }
+
+        foreach (var l in lines.Where(l => harvest.GradeLines.All(g => g.SizeGradeId != l.SizeGradeId)))
+        {
+            harvest.GradeLines.Add(new HarvestGradeLine { HarvestId = harvest.Id, SizeGradeId = l.SizeGradeId, Kg = l.Kg });
+        }
+
+        if (isNew)
+        {
+            foreach (var d in disposals)
+            {
+                harvest.Disposals.Add(new HarvestDisposal { HarvestId = harvest.Id, TenantId = AbpSession.TenantId ?? throw new AbpAuthorizationException("A farm tenant is required."), Kg = d.Kg, Reason = d.Reason, Note = string.IsNullOrWhiteSpace(d.Note) ? null : d.Note.Trim() });
+            }
+        }
+
+        foreach (var dispatched in harvest.Crates.Where(c => c.SaleId.HasValue))
+        {
+            var same = tally.FirstOrDefault(c => c.CrateNo == dispatched.CrateNo);
+            if (same == null || same.Kg != dispatched.Kg || same.SizeGradeId != dispatched.SizeGradeId)
+            {
+                throw new UserFriendlyException($"Crate {dispatched.CrateNo} is on a dispatch receipt, so it cannot be removed, renumbered, re-weighed or re-graded. Take it off the sale first.");
+            }
+
+            same.SaleId = dispatched.SaleId;
+        }
+
+        foreach (var c in harvest.Crates.ToList())
+        {
+            harvest.Crates.Remove(c);
+            await _crates.DeleteAsync(c);
+        }
+
+        foreach (var c in tally)
+        {
+            c.HarvestId = harvest.Id;
+            harvest.Crates.Add(c);
+        }
+
+        batch.ApplyHarvestOutcome(emptiesPond, wasFinal);
+
+        if (gradedKg > 0 && gradedKg < input.TotalKg && await Farm.GetUsesSizeGradingAsync())
+        {
+            warnings.Add(new WarningDto { Kind = "Grades", Message = $"{input.TotalKg - gradedKg:0.###} kg is not on any grade line. Add it as \"{SizeGrade.UngradedLabel}\" to sell it." });
+        }
+
+        return warnings;
+    }
+
+    private async Task<HarvestDto> WithWarningsAsync(HarvestDto dto, List<WarningDto> warnings)
+    {
+        dto.Warnings.AddRange(warnings);
+        var zone = await Farm.GetTimeZoneAsync();
+        var safe = await _withdrawal.EarliestSafeHarvestDateAsync(dto.BatchId, zone);
+        var day = FarmClock.LocalDate(dto.HarvestedAtUtc, zone);
+        if (safe.HasValue && day < safe.Value)
+        {
+            dto.Warnings.Add(new WarningDto
+            {
+                Kind = "Withdrawal",
+                Message = $"This harvest ({day:yyyy-MM-dd}) is before the earliest safe harvest date ({safe:yyyy-MM-dd}) from a treatment's withdrawal period. Check before selling the shrimp for food.",
+            });
+        }
+
+        if (dto.DeadAtHarvest.HasValue && dto.HarvestedPieces > 0 && dto.DeadAtHarvest.Value > dto.HarvestedPieces)
+        {
+            dto.Warnings.Add(new WarningDto { Kind = "DeadAtHarvest", Message = $"Dead at harvest ({dto.DeadAtHarvest:N0}) is more than the harvested pieces ({dto.HarvestedPieces:N0}). Check both numbers." });
+        }
+
+        return dto;
+    }
+
+    private async Task UseOneUngradedLineAsync(Harvest harvest, SaveHarvestInput input, List<HarvestCrate> tally)
+    {
+        var ungraded = await _grades.GetAll().Where(g => g.MinCountPerKg == null && g.MaxCountPerKg == null)
+            .OrderByDescending(g => g.IsActive).ThenBy(g => g.SortOrder).FirstOrDefaultAsync();
+        if (ungraded == null)
+        {
+            ungraded = new SizeGrade { Label = SizeGrade.UngradedLabel, SortOrder = 999 };
+            await _grades.InsertAsync(ungraded);
+            await CurrentUnitOfWork.SaveChangesAsync();
+        }
+
+        if (harvest.GradeLines.Any(g => g.SizeGradeId != ungraded.Id))
+        {
+            return;
+        }
+
+        foreach (var crate in tally)
+        {
+            crate.SizeGradeId = null;
+        }
+
+        var notSold = (input.Disposals ?? new List<DisposalInput>()).Sum(d => d.Kg);
+        var kg = input.TotalKg - notSold;
+        input.GradeLines = kg > 0 ? new List<GradeLineInput> { new() { SizeGradeId = ungraded.Id, Kg = kg } } : new List<GradeLineInput>();
+    }
+
+    internal async Task<Dictionary<Guid, decimal>> SoldByGradeLineAsync(List<Guid> gradeLineIds)
+    {
+        return await (from l in _saleLines.GetAll()
+                      join s in _sales.GetAll() on l.SaleId equals s.Id
+                      where gradeLineIds.Contains(l.HarvestGradeLineId)
+                      group l by l.HarvestGradeLineId into g
+                      select new { g.Key, Kg = g.Sum(x => x.Kg) }).ToDictionaryAsync(x => x.Key, x => x.Kg);
+    }
+
+    private async Task<List<HarvestDto>> MapAsync(List<Harvest> harvests)
+    {
+        var zone = await Farm.GetTimeZoneAsync();
+        var sold = await SoldByGradeLineAsync(harvests.SelectMany(h => h.GradeLines).Select(g => g.Id).ToList());
+        var names = await GetUserNamesAsync(harvests.Select(h => h.CreatorUserId)
+            .Concat(harvests.SelectMany(h => h.Disposals).Select(d => d.CreatorUserId)));
+        var canEditAny = await IsGrantedAsync(PermissionNames.Harvests_EditAny);
+        var canCreate = await IsGrantedAsync(PermissionNames.Harvests_Create);
+        var followUpDays = (await Farm.GetSettingsAsync()).UnsoldFollowUpDays;
+        var today = FarmClock.Today(zone);
+        return harvests.Select(h =>
+        {
+            var lines = h.GradeLines
+                .OrderBy(g => g.SizeGrade?.IsUngraded == true).ThenBy(g => g.SizeGrade?.MinCountPerKg)
+                .Select(g =>
+                {
+                    var s = sold.TryGetValue(g.Id, out var kg) ? kg : 0m;
+                    return new GradeLineDto
+                    {
+                        Id = g.Id, SizeGradeId = g.SizeGradeId, SizeLabel = g.SizeGrade?.Label, MinCountPerKg = g.SizeGrade?.MinCountPerKg, MaxCountPerKg = g.SizeGrade?.MaxCountPerKg,
+                        IsUngraded = g.SizeGrade?.IsUngraded ?? false, Kg = g.Kg, SoldKg = s, UnsoldKg = g.Kg - s,
+                    };
+                }).ToList();
+            var soldKg = lines.Sum(l => l.SoldKg);
+            var notSold = h.Disposals.Sum(d => d.Kg);
+            var graded = lines.Sum(l => l.Kg);
+            DateOnly? followUpOn = h.TotalKg - soldKg - notSold > 0
+                ? h.FollowUpOn ?? FarmClock.LocalDate(h.HarvestedAtUtc, zone).AddDays(followUpDays)
+                : null;
+            return new HarvestDto
+            {
+                RowVersion = Production.Concurrency.Encode(h.RowVersion),
+                Id = h.Id, BatchId = h.BatchId, BatchCode = h.Batch?.BatchCode, PondCode = h.Batch?.Pond?.PondCode, CycleCode = h.Batch?.Cycle?.CycleCode,
+                BatchStatus = h.Batch?.Status ?? BatchStatus.Stocked, HarvestedAtUtc = h.HarvestedAtUtc, HarvestType = h.HarvestType, ShrimpLeft = h.ShrimpLeft, EmergencyReason = h.EmergencyReason, EmergencyNote = h.EmergencyNote, TotalKg = h.TotalKg, LotCode = h.LotCode,
+                BuyerId = h.BuyerId, BuyerName = h.Buyer?.Name, WeighedBy = h.WeighedBy,
+                Boxes = h.Boxes, AbwG = h.AbwG, UseHarvestAbwForBiomass = h.UseHarvestAbwForBiomass, AbwSampleWeightG = h.AbwSampleWeightG, AbwSamplePieces = h.AbwSamplePieces, FinalCount = h.FinalCount, DeadAtHarvest = h.DeadAtHarvest,
+                SmoothShell = h.SmoothShell, IntactAppendages = h.IntactAppendages, NoNecrosis = h.NoNecrosis, QualityNotes = h.QualityNotes,
+                GradeLines = lines,
+                Disposals = h.Disposals.OrderBy(d => d.CreationTime).Select(d => new DisposalDto
+                {
+                    Id = d.Id, Kg = d.Kg, Reason = d.Reason, Note = d.Note, CreationTime = d.CreationTime,
+                    RecordedBy = NameOf(names, d.CreatorUserId),
+                }).ToList(),
+                Crates = h.Crates.OrderBy(c => c.CrateNo)
+                    .Select(c => new CrateDto
+                    {
+                        CrateNo = c.CrateNo, Kg = c.Kg, SizeGradeId = c.SizeGradeId,
+                        SizeLabel = c.SizeGradeId.HasValue ? h.GradeLines.FirstOrDefault(g => g.SizeGradeId == c.SizeGradeId)?.SizeGrade?.Label : null,
+                        ContainerTypeId = c.ContainerTypeId, ContainerName = c.ContainerName, TareKg = c.TareKg, GrossKg = c.GrossKg, SaleId = c.SaleId,
+                    })
+                    .ToList(),
+                GradedKg = graded, UngradedRemainderKg = Math.Max(0, h.TotalKg - graded),
+                HarvestedPieces = Math.Round(IndicatorCalculator.HarvestedPieces(HarvestFact.From(h, FarmClock.LocalDate(h.HarvestedAtUtc, zone)), null), 0),
+                SoldKg = soldKg, NotSoldKg = notSold, UnaccountedKg = Math.Max(0, h.TotalKg - soldKg - notSold),
+                FollowUpOn = followUpOn, FollowUpDue = followUpOn.HasValue && followUpOn.Value <= today, FollowUpChosenOn = h.FollowUpOn,
+                SaleStatus = soldKg <= 0 ? HarvestSaleStatus.Unsold : h.TotalKg - soldKg - notSold >= 0.001m ? HarvestSaleStatus.PartlySold : HarvestSaleStatus.Sold,
+                RecordedBy = NameOf(names, h.CreatorUserId), CreationTime = h.CreationTime,
+                CanEdit = canCreate && h.Batch?.Status != BatchStatus.Closed && (canEditAny || h.CreatorUserId == AbpSession.UserId),
+            };
+        }).ToList();
+    }
+}
